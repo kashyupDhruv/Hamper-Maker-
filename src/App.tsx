@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Check, Sparkles, X } from 'lucide-react';
+import { getFallbackStoreBootstrap } from './data/catalogSeed';
 import { auth, authFetch } from './lib/firebase';
 import type {
   CartItem,
@@ -123,8 +124,14 @@ export default function App() {
     setStoreError('');
     try {
       const res = await fetch('/api/store/bootstrap');
-      if (!res.ok) throw new Error('Unable to load catalog');
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        throw new Error('Catalog API unavailable');
+      }
       const data = await res.json();
+      if (!Array.isArray(data.products) || data.products.length === 0) {
+        throw new Error('Empty catalog response');
+      }
       setCategories(data.categories || []);
       setProducts(data.products || []);
       setReviews(data.reviews || []);
@@ -133,7 +140,14 @@ export default function App() {
       if (data.paymentConfig) setPaymentConfig(data.paymentConfig);
       if (data.whatsappNumber) setWhatsappNumber(data.whatsappNumber);
     } catch {
-      setStoreError('Unable to reach the store catalog. Please refresh in a moment.');
+      const fallback = getFallbackStoreBootstrap();
+      setCategories(fallback.categories);
+      setProducts(fallback.products);
+      setReviews(fallback.reviews);
+      setBanner(fallback.banner);
+      setFeaturedCoupons(fallback.featuredCoupons);
+      setPaymentConfig(fallback.paymentConfig);
+      setWhatsappNumber(fallback.whatsappNumber);
     } finally {
       setLoadingStore(false);
     }

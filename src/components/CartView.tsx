@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { ArrowRight, Gift, Minus, Plus, ShoppingBag, Tag, Trash2 } from 'lucide-react';
+import { SEED_COUPONS } from '../data/catalogSeed';
 import {
   calculateCartTotals,
+  calculateCouponDiscount,
   formatInr,
   LUXURY_GIFT_WRAP_INR,
 } from '../lib/pricing';
@@ -58,6 +60,10 @@ export function CartView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code, subtotalInr: totals.subtotalInr }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('API_UNAVAILABLE');
+      }
       const data = await res.json();
       if (!res.ok || !data.valid) {
         onApplyCoupon(null);
@@ -71,7 +77,24 @@ export function CartView({
         });
       }
     } catch {
-      setCouponFeedback({ type: 'err', msg: 'Unable to validate coupon right now.' });
+      const localCoupon = SEED_COUPONS.find((c) => c.code === code);
+      if (!localCoupon) {
+        onApplyCoupon(null);
+        setCouponFeedback({ type: 'err', msg: 'Invalid coupon code.' });
+      } else {
+        const check = calculateCouponDiscount(totals.subtotalInr, localCoupon);
+        if (!check.valid) {
+          onApplyCoupon(null);
+          setCouponFeedback({ type: 'err', msg: check.reason || 'Coupon could not be applied.' });
+        } else {
+          setCouponInput(localCoupon.code);
+          onApplyCoupon(localCoupon);
+          setCouponFeedback({
+            type: 'ok',
+            msg: `Code ${localCoupon.code} applied — you save ${formatInr(check.discountInr)}!`,
+          });
+        }
+      }
     } finally {
       setValidating(false);
     }

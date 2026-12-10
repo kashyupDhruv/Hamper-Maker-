@@ -12,6 +12,7 @@ import {
   validateCheckoutInput,
   validateUpiUtr,
 } from './pricing';
+import { getFallbackStoreBootstrap } from '../data/catalogSeed';
 
 test('formatInr formats Indian rupee currency accurately', () => {
   assert.equal(formatInr(2499), '₹2,499');
@@ -125,3 +126,12 @@ test('validateUpiUtr accepts valid 12-digit UTR and rejects malformed inputs', (
 function validateUtrCleaned(v: string): string {
   return validateUpiUtr(v).cleaned;
 }
+
+test('getFallbackStoreBootstrap returns complete catalog, coupons, and nissujaat@ptyes UPI config', () => {
+  const payload = getFallbackStoreBootstrap();
+  assert.equal(payload.categories.length, 8);
+  assert.equal(payload.products.length, 8);
+  assert.ok(payload.featuredCoupons.some((c) => c.code === 'LOVE10'));
+  assert.equal(payload.paymentConfig.upiId, 'nissujaat@ptyes');
+  assert.equal(payload.paymentConfig.upiEnabled, true);
+});

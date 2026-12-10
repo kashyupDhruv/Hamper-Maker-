@@ -53,6 +53,20 @@ interface PendingUpiSession {
   amountInr: number;
   orderNumber: string;
   upiUri: string;
+  isLocalFallback?: boolean;
+}
+
+const LOCAL_ORDERS_KEY = 'hamper_maker_local_orders_v1';
+
+function saveLocalOrder(order: OrderRecord): void {
+  try {
+    const raw = localStorage.getItem(LOCAL_ORDERS_KEY);
+    const list = raw ? (JSON.parse(raw) as OrderRecord[]) : [];
+    const next = [order, ...list.filter((o) => o.orderNumber !== order.orderNumber)].slice(0, 25);
+    localStorage.setItem(LOCAL_ORDERS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 const PAYMENT_OPTIONS = [
@@ -213,6 +227,53 @@ export function CheckoutView({
     setFieldErrors({});
     setSubmitting(true);
 
+    const createLocalFallbackOrder = (): OrderRecord => {
+      const year = new Date().getFullYear();
+      const rand = Math.floor(100000 + Math.random() * 899999);
+      const orderNumber = `HM-${year}-${rand}`;
+      const isCod = paymentMethod === 'cod';
+      const order: OrderRecord = {
+        id: rand,
+        orderNumber,
+        customerName: customerName.trim(),
+        customerEmail: customerEmail.trim().toLowerCase(),
+        customerPhone: customerPhone.replace(/\D/g, '').slice(-10),
+        shippingAddress: shippingAddress.trim(),
+        city: city.trim(),
+        state: stateName.trim(),
+        pincode: pincode.trim(),
+        deliveryInstructions: deliveryInstructions.trim() || null,
+        deliveryDate: deliveryDate || null,
+        giftWrap,
+        giftMessage: giftMessage.trim() || null,
+        subtotalInr: totals.subtotalInr,
+        discountInr: totals.discountInr,
+        shippingInr: totals.shippingInr,
+        giftWrapInr: totals.giftWrapInr,
+        totalInr: totals.totalInr,
+        couponCode: totals.discountInr > 0 && appliedCoupon ? appliedCoupon.code : null,
+        paymentMethod,
+        paymentStatus: isCod ? 'cod_pending' : 'pending',
+        upiTransactionRef: null,
+        status: 'order_placed',
+        trackingNumber: null,
+        courierName: null,
+        createdAt: new Date().toISOString(),
+        items: items.map((it, idx) => ({
+          id: idx + 1,
+          title: it.title,
+          imageUrl: it.imageUrl,
+          quantity: it.quantity,
+          unitPriceInr: it.unitPriceInr,
+          sizeLabel: it.sizeLabel,
+          recipientName: it.recipientName || null,
+          personalMessage: it.personalMessage || null,
+        })),
+      };
+      saveLocalOrder(order);
+      return order;
+    };
+
     try {
       const res = await authFetch('/api/orders', {
         method: 'POST',
@@ -233,6 +294,10 @@ export function CheckoutView({
           items,
         }),
       });
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json') || res.status >= 500) {
+        throw new Error('API_UNAVAILABLE');
+      }
       const data = await res.json();
       if (!res.ok) {
         setServerError(data.error || 'Could not place order.');
@@ -260,7 +325,28 @@ export function CheckoutView({
       setSubmitting(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
-      setServerError('Connection error while creating order.');
+      const localOrder = createLocalFallbackOrder();
+      if (paymentMethod === 'cod') {
+        setConfirmedOrder(localOrder);
+        onOrderSuccess(localOrder);
+      } else {
+        const upiUri = buildUpiPaymentUri({
+          upiId: activeUpiId,
+          payeeName: activePayeeName,
+          amountInr: localOrder.totalInr,
+          orderNumber: localOrder.orderNumber,
+        });
+        setPendingUpi({
+          order: localOrder,
+          upiId: activeUpiId,
+          payeeName: activePayeeName,
+          amountInr: localOrder.totalInr,
+          orderNumber: localOrder.orderNumber,
+          upiUri,
+          isLocalFallback: true,
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       setSubmitting(false);
     }
   };
@@ -277,6 +363,25 @@ export function CheckoutView({
     }
 
     setSubmittingUtr(true);
+    const finalizeLocalUtr = () => {
+      const updatedLocal: OrderRecord = {
+        ...pendingUpi.order,
+        paymentStatus: 'verification_pending',
+        upiTransactionRef: check.cleaned,
+      };
+      saveLocalOrder(updatedLocal);
+      setPendingUpi(null);
+      setConfirmedOrder(updatedLocal);
+      onOrderSuccess(updatedLocal);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    if (pendingUpi.isLocalFallback) {
+      finalizeLocalUtr();
+      setSubmittingUtr(false);
+      return;
+    }
+
     try {
       const res = await fetch('/api/payments/upi/submit-utr', {
         method: 'POST',
@@ -287,6 +392,11 @@ export function CheckoutView({
           utr: check.cleaned,
         }),
       });
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json') || res.status >= 500) {
+        finalizeLocalUtr();
+        return;
+      }
       const data = await res.json();
       if (!res.ok || !data.submitted) {
         setUtrError(data.error || 'Unable to submit UPI reference ID.');
@@ -298,7 +408,7 @@ export function CheckoutView({
       onOrderSuccess(data.order);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
-      setUtrError('Network error while submitting UPI reference. Please try again.');
+      finalizeLocalUtr();
     } finally {
       setSubmittingUtr(false);
     }

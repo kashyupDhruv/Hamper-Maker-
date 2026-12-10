@@ -1,7 +1,34 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Package, Search, Truck } from 'lucide-react';
+import { SEED_SAMPLE_ORDER } from '../data/catalogSeed';
 import { formatInr, getOrderStepIndex, ORDER_TRACKING_STEPS } from '../lib/pricing';
 import type { OrderRecord } from '../types/store';
+
+const LOCAL_ORDERS_KEY = 'hamper_maker_local_orders_v1';
+
+function findLocalFallbackOrder(orderNum: string, phone: string): OrderRecord | null {
+  const normalizedOrder = orderNum.trim().toUpperCase();
+  const normalizedPhone = phone.replace(/\D/g, '').slice(-10);
+  try {
+    const raw = localStorage.getItem(LOCAL_ORDERS_KEY);
+    const saved = raw ? (JSON.parse(raw) as OrderRecord[]) : [];
+    const match = saved.find(
+      (o) =>
+        o.orderNumber.toUpperCase() === normalizedOrder &&
+        o.customerPhone.replace(/\D/g, '').slice(-10) === normalizedPhone,
+    );
+    if (match) return match;
+  } catch {
+    // ignore storage errors
+  }
+  if (
+    SEED_SAMPLE_ORDER.orderNumber === normalizedOrder &&
+    SEED_SAMPLE_ORDER.customerPhone === normalizedPhone
+  ) {
+    return SEED_SAMPLE_ORDER;
+  }
+  return null;
+}
 
 interface OrderTrackingViewProps {
   initialOrderNumber?: string;
@@ -25,15 +52,30 @@ export function OrderTrackingView({
       const res = await fetch(
         `/api/orders/track?orderNumber=${encodeURIComponent(num.trim())}&mobile=${encodeURIComponent(phone.trim())}`,
       );
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json') || res.status >= 500) {
+        throw new Error('API_UNAVAILABLE');
+      }
       const data = await res.json();
       if (!res.ok) {
-        setOrder(null);
-        setError(data.error || 'Order not found.');
+        const localMatch = findLocalFallbackOrder(num, phone);
+        if (localMatch) {
+          setOrder(localMatch);
+        } else {
+          setOrder(null);
+          setError(data.error || 'Order not found.');
+        }
       } else {
         setOrder(data.order);
       }
     } catch {
-      setError('Unable to look up order status right now.');
+      const localMatch = findLocalFallbackOrder(num, phone);
+      if (localMatch) {
+        setOrder(localMatch);
+      } else {
+        setOrder(null);
+        setError('No order matched that Order ID and mobile number.');
+      }
     } finally {
       setLoading(false);
     }

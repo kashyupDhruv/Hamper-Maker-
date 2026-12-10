@@ -11,8 +11,9 @@ import {
   Truck,
   ZoomIn,
 } from 'lucide-react';
+import { SEED_REVIEWS } from '../data/catalogSeed';
 import { authFetch } from '../lib/firebase';
-import { formatInr, type PincodeServiceability } from '../lib/pricing';
+import { checkPincodeServiceability, formatInr, type PincodeServiceability } from '../lib/pricing';
 import type { Product, ReviewItem, UserProfile } from '../types/store';
 import { LuxuryImage } from './LuxuryImage';
 import { ProductCard } from './ProductCard';
@@ -82,13 +83,17 @@ export function ProductDetailView({
     setSizeIdx(0);
     setQuantity(1);
     setZoomed(false);
+    setProductReviews(SEED_REVIEWS.filter((r) => r.productId === product.id));
     fetch(`/api/products/${encodeURIComponent(product.slug)}`)
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        const ct = r.headers.get('content-type') || '';
+        return r.ok && ct.includes('application/json') ? r.json() : null;
+      })
       .then((data) => {
         if (data?.reviews) setProductReviews(data.reviews);
       })
       .catch(() => {});
-  }, [product.slug]);
+  }, [product.id, product.slug]);
 
   const activeSize = sizes[sizeIdx] || sizes[0];
   const basePrice = product.discountPriceInr ?? product.priceInr;
@@ -101,10 +106,15 @@ export function ProductDetailView({
     setCheckingPin(true);
     try {
       const res = await fetch(`/api/pincode/${encodeURIComponent(pincode.trim())}`);
-      const data = (await res.json()) as PincodeServiceability;
-      setPincodeResult(data);
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        setPincodeResult(checkPincodeServiceability(pincode.trim()));
+      } else {
+        const data = (await res.json()) as PincodeServiceability;
+        setPincodeResult(data);
+      }
     } catch {
-      setPincodeResult(null);
+      setPincodeResult(checkPincodeServiceability(pincode.trim()));
     } finally {
       setCheckingPin(false);
     }

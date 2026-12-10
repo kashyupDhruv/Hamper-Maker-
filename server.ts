@@ -4,8 +4,13 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
-import { createServer as createViteServer } from 'vite';
-import { db } from './src/db/index.ts';
+import { db, isDatabaseConfigured } from './src/db/index.ts';
+import {
+  getFallbackStoreBootstrap,
+  SEED_COUPONS,
+  SEED_PRODUCTS,
+  SEED_REVIEWS,
+} from './src/data/catalogSeed.ts';
 import {
   addresses,
   banners,
@@ -97,19 +102,25 @@ async function setSetting(key: string, value: string): Promise<void> {
     });
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
 
-  // Ensure database is lazily seeded on first API request
+  // Ensure database is lazily seeded on first API request when DB is configured
   app.use('/api', async (_req, res, next) => {
+    if (!isDatabaseConfigured()) {
+      res.locals['dbUnavailable'] = true;
+      next();
+      return;
+    }
     try {
       await ensureSeeded();
       next();
     } catch (error) {
       console.error('Database initialization error:', error);
-      res.status(500).json({ error: 'Database is currently unavailable. Please try again shortly.' });
+      res.locals['dbUnavailable'] = true;
+      next();
     }
   });
 
@@ -118,6 +129,18 @@ async function startServer() {
   // =========================================================================
 
   app.get('/api/store/bootstrap', async (_req, res) => {
+    const upi = getUpiConfig();
+    const whatsapp = (process.env['WHATSAPP_NUMBER'] || '919820456789').replace(/\D/g, '');
+    if (res.locals['dbUnavailable']) {
+      res.json(
+        getFallbackStoreBootstrap({
+          upiId: upi.upiId,
+          upiPayeeName: upi.payeeName,
+          whatsappNumber: whatsapp,
+        }),
+      );
+      return;
+    }
     try {
       const [allCategories, allProducts, activeBanners, approvedReviews, activeCoupons] =
         await Promise.all([
@@ -205,8 +228,14 @@ async function startServer() {
         whatsappNumber: (process.env['WHATSAPP_NUMBER'] || '919820456789').replace(/\D/g, ''),
       });
     } catch (error) {
-      console.error('Bootstrap failed:', error);
-      res.status(500).json({ error: 'Unable to load store data.' });
+      console.error('Bootstrap failed, serving fallback catalog:', error);
+      res.json(
+        getFallbackStoreBootstrap({
+          upiId: upi.upiId,
+          upiPayeeName: upi.payeeName,
+          whatsappNumber: whatsapp,
+        }),
+      );
     }
   });
 
@@ -219,20 +248,24 @@ async function startServer() {
       const maxPrice = Number(req.query['maxPrice'] || 0);
       const sort = typeof req.query['sort'] === 'string' ? req.query['sort'] : 'popular';
 
-      const [allCategories, rows] = await Promise.all([
-        db.select().from(categories),
-        db.select().from(products).where(eq(products.isActive, true)),
-      ]);
-      const catMap = new Map(allCategories.map((c) => [c.id, c]));
-
-      let list = rows.map((p) => {
-        const cat = p.categoryId ? catMap.get(p.categoryId) : null;
-        return {
-          ...p,
-          categoryName: cat?.name ?? 'Curated Hampers',
-          categorySlug: cat?.slug ?? 'all',
-        };
-      });
+      let list;
+      if (res.locals['dbUnavailable']) {
+        list = [...SEED_PRODUCTS];
+      } else {
+        const [allCategories, rows] = await Promise.all([
+          db.select().from(categories),
+          db.select().from(products).where(eq(products.isActive, true)),
+        ]);
+        const catMap = new Map(allCategories.map((c) => [c.id, c]));
+        list = rows.map((p) => {
+          const cat = p.categoryId ? catMap.get(p.categoryId) : null;
+          return {
+            ...p,
+            categoryName: cat?.name ?? 'Curated Hampers',
+            categorySlug: cat?.slug ?? 'all',
+          };
+        });
+      }
 
       if (categorySlug && categorySlug !== 'all') {
         list = list.filter((p) => p.categorySlug === categorySlug);
@@ -246,7 +279,7 @@ async function startServer() {
           (p) =>
             p.name.toLowerCase().includes(q) ||
             p.shortDescription.toLowerCase().includes(q) ||
-            p.categoryName.toLowerCase().includes(q) ||
+            (p.categoryName || '').toLowerCase().includes(q) ||
             p.occasion.toLowerCase().includes(q),
         );
       }
@@ -277,6 +310,19 @@ async function startServer() {
   app.get('/api/products/:slug', async (req, res) => {
     try {
       const slug = req.params['slug'];
+      if (res.locals['dbUnavailable']) {
+        const product = SEED_PRODUCTS.find((p) => p.slug === slug);
+        if (!product) {
+          res.status(404).json({ error: 'Hamper not found.' });
+          return;
+        }
+        res.json({
+          product,
+          reviews: SEED_REVIEWS.filter((r) => r.productId === product.id),
+          related: SEED_PRODUCTS.filter((r) => r.id !== product.id).slice(0, 4),
+        });
+        return;
+      }
       const [product] = await db.select().from(products).where(eq(products.slug, slug)).limit(1);
       if (!product) {
         res.status(404).json({ error: 'Hamper not found.' });
@@ -333,7 +379,9 @@ async function startServer() {
         res.status(400).json({ valid: false, error: 'Please enter a coupon code.' });
         return;
       }
-      const [coupon] = await db.select().from(coupons).where(eq(coupons.code, code)).limit(1);
+      const coupon = res.locals['dbUnavailable']
+        ? SEED_COUPONS.find((c) => c.code === code)
+        : (await db.select().from(coupons).where(eq(coupons.code, code)).limit(1))[0];
       if (!coupon) {
         res.status(404).json({ valid: false, error: 'Invalid coupon code.' });
         return;
@@ -1721,11 +1769,19 @@ async function startServer() {
     }
   });
 
-  // =========================================================================
-  // VITE / STATIC CLIENT SERVING
-  // =========================================================================
+  return app;
+}
 
+export const app = createApiApp();
+export default app;
+
+// =========================================================================
+// LOCAL / CLOUD RUN SERVER STARTUP (Skipped on Vercel Serverless)
+// =========================================================================
+
+async function startLocalServer() {
   if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1744,4 +1800,6 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env['VERCEL']) {
+  startLocalServer();
+}

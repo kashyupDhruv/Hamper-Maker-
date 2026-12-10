@@ -1,5 +1,5 @@
-import { count, eq } from 'drizzle-orm';
-import { db } from './index.ts';
+import { count, eq, sql } from 'drizzle-orm';
+import { db, getExternalDatabaseUrl } from './index.ts';
 import {
   banners,
   categories,
@@ -29,7 +29,209 @@ export async function ensureSeeded(): Promise<void> {
   return seedPromise;
 }
 
+async function ensureExternalSchema(): Promise<void> {
+  if (!getExternalDatabaseUrl()) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      uid TEXT UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT,
+      full_name TEXT NOT NULL DEFAULT 'Guest',
+      phone TEXT DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'customer',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS categories (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL,
+      display_order INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS products (
+      id SERIAL PRIMARY KEY,
+      category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      short_description TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL,
+      price_inr INTEGER NOT NULL,
+      discount_price_inr INTEGER,
+      stock INTEGER NOT NULL DEFAULT 20,
+      rating NUMERIC(3,2) NOT NULL DEFAULT '4.90',
+      review_count INTEGER NOT NULL DEFAULT 0,
+      occasion TEXT NOT NULL DEFAULT 'All Occasions',
+      is_best_seller BOOLEAN NOT NULL DEFAULT FALSE,
+      is_trending BOOLEAN NOT NULL DEFAULT FALSE,
+      is_new_arrival BOOLEAN NOT NULL DEFAULT FALSE,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      images JSONB NOT NULL DEFAULT '[]'::jsonb,
+      sizes JSONB NOT NULL DEFAULT '[]'::jsonb,
+      custom_options JSONB NOT NULL DEFAULT '[]'::jsonb,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS custom_hampers (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      name TEXT NOT NULL DEFAULT 'My Signature Hamper',
+      box_style TEXT NOT NULL,
+      box_color TEXT NOT NULL,
+      custom_message TEXT NOT NULL DEFAULT '',
+      reference_image_url TEXT DEFAULT '',
+      total_price_inr INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'saved',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS custom_hamper_items (
+      id SERIAL PRIMARY KEY,
+      custom_hamper_id INTEGER NOT NULL REFERENCES custom_hampers(id) ON DELETE CASCADE,
+      category TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      price_inr INTEGER NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE IF NOT EXISTS orders (
+      id SERIAL PRIMARY KEY,
+      order_number TEXT NOT NULL UNIQUE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      customer_name TEXT NOT NULL,
+      customer_email TEXT NOT NULL,
+      customer_phone TEXT NOT NULL,
+      shipping_address TEXT NOT NULL,
+      city TEXT NOT NULL,
+      state TEXT NOT NULL,
+      pincode TEXT NOT NULL,
+      delivery_instructions TEXT DEFAULT '',
+      delivery_date TEXT DEFAULT '',
+      gift_wrap BOOLEAN NOT NULL DEFAULT FALSE,
+      gift_message TEXT DEFAULT '',
+      subtotal_inr INTEGER NOT NULL,
+      discount_inr INTEGER NOT NULL DEFAULT 0,
+      shipping_inr INTEGER NOT NULL DEFAULT 0,
+      gift_wrap_inr INTEGER NOT NULL DEFAULT 0,
+      total_inr INTEGER NOT NULL,
+      coupon_code TEXT,
+      payment_method TEXT NOT NULL,
+      payment_status TEXT NOT NULL DEFAULT 'pending',
+      status TEXT NOT NULL DEFAULT 'order_placed',
+      tracking_number TEXT DEFAULT '',
+      courier_name TEXT DEFAULT '',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS order_items (
+      id SERIAL PRIMARY KEY,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      custom_hamper_id INTEGER REFERENCES custom_hampers(id) ON DELETE SET NULL,
+      title TEXT NOT NULL,
+      image_url TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price_inr INTEGER NOT NULL,
+      size_label TEXT DEFAULT 'Standard',
+      recipient_name TEXT DEFAULT '',
+      personal_message TEXT DEFAULT '',
+      customization_details JSONB
+    );
+    CREATE TABLE IF NOT EXISTS payments (
+      id SERIAL PRIMARY KEY,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL,
+      method TEXT NOT NULL,
+      razorpay_order_id TEXT,
+      razorpay_payment_id TEXT,
+      razorpay_signature TEXT,
+      amount_inr INTEGER NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'INR',
+      status TEXT NOT NULL DEFAULT 'created',
+      verified_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS addresses (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      label TEXT NOT NULL DEFAULT 'Home',
+      full_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      address_line TEXT NOT NULL,
+      city TEXT NOT NULL,
+      state TEXT NOT NULL,
+      pincode TEXT NOT NULL,
+      is_default BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS reviews (
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      author_name TEXT NOT NULL,
+      author_location TEXT NOT NULL DEFAULT 'Mumbai',
+      rating INTEGER NOT NULL,
+      comment TEXT NOT NULL,
+      photo_url TEXT DEFAULT '',
+      is_verified BOOLEAN NOT NULL DEFAULT TRUE,
+      is_approved BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS coupons (
+      id SERIAL PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      discount_type TEXT NOT NULL DEFAULT 'percent',
+      discount_value INTEGER NOT NULL,
+      min_order_inr INTEGER NOT NULL DEFAULT 0,
+      max_discount_inr INTEGER,
+      usage_limit INTEGER NOT NULL DEFAULT 500,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      expires_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS wishlists (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS wishlists_user_product_idx ON wishlists(user_id, product_id);
+    CREATE TABLE IF NOT EXISTS banners (
+      id SERIAL PRIMARY KEY,
+      announcement_text TEXT NOT NULL DEFAULT 'Make Every Moment Special ❤️',
+      headline TEXT NOT NULL,
+      subtitle TEXT NOT NULL,
+      cta_primary_text TEXT NOT NULL DEFAULT 'Shop Now',
+      cta_secondary_text TEXT NOT NULL DEFAULT 'Create Your Own Hamper',
+      image_url TEXT NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS newsletter_subscribers (
+      id SERIAL PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS contact_messages (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      phone TEXT DEFAULT '',
+      subject TEXT NOT NULL,
+      message TEXT NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS store_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+  `);
+}
+
 async function runSeed(): Promise<void> {
+  await ensureExternalSchema();
   const [{ total: categoryCount }] = await db.select({ total: count() }).from(categories);
   if (categoryCount > 0) return;
 
@@ -429,10 +631,10 @@ async function runSeed(): Promise<void> {
 
   await db.insert(payments).values({
     orderId: sampleOrder.id,
-    provider: 'razorpay',
+    provider: 'upi_qr',
     method: 'upi',
-    razorpayOrderId: 'order_sample_hm1042',
-    razorpayPaymentId: 'pay_sample_hm1042',
+    razorpayOrderId: 'HM-2026-1042',
+    razorpayPaymentId: '434510429876',
     amountInr: 4698,
     currency: 'INR',
     status: 'verified',
