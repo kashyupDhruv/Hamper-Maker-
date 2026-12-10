@@ -1,0 +1,6 @@
+{
+  "name": "HAMPER MAKER",
+  "description": "Premium customized luxury gift hampers crafted with love for birthdays, anniversaries, celebrations, and bespoke gifting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
